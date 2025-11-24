@@ -1,0 +1,93 @@
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: untissu_postgres
+    environment:
+      POSTGRES_DB: untissu_db
+      POSTGRES_USER: untissu_user
+      POSTGRES_PASSWORD: untissu_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - untissu_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U untissu_user -d untissu_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: development
+    container_name: untissu_backend
+    environment:
+      DATABASE_URL: "postgresql://untissu_user:untissu_password@postgres:5432/untissu_db?schema=public"
+      JWT_SECRET: "ton-jwt-secret-super-securise"
+      NODE_ENV: development
+    ports:
+      - "3001:3000"
+    volumes:
+      - ./backend:/app
+      - /app/node_modules
+      - ./backend/generated:/app/generated
+      - uploads_data:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - untissu_network
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      target: development
+    container_name: untissu_frontend
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:3001
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+      - /app/.next
+    depends_on:
+      - backend
+    networks:
+      - untissu_network
+    command: npm run dev
+
+  redis:
+    image: redis:7-alpine
+    container_name: untissu_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - untissu_network
+
+  adminer:
+    image: adminer:4.8.1
+    container_name: untissu_adminer
+    ports:
+      - "8081:8080"
+    depends_on:
+      - postgres
+    networks:
+      - untissu_network
+    environment:
+      ADMINER_DEFAULT_SERVER: postgres
+
+volumes:
+  postgres_data:
+  redis_data:
+  uploads_data:
+
+networks:
+  untissu_network:
+    driver: bridge

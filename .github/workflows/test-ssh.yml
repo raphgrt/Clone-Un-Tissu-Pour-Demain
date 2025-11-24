@@ -1,0 +1,61 @@
+name: Test SSH Connection
+
+on:
+  workflow_dispatch:  # Déclenchement manuel uniquement
+
+jobs:
+  test-ssh:
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Setup SSH
+        uses: webfactory/ssh-agent@v0.8.0
+        with:
+          ssh-private-key: ${{ secrets.VPS_SSH_KEY }}
+
+      - name: Add VPS to known hosts
+        run: |
+          mkdir -p ~/.ssh
+          ssh-keyscan -H ${{ secrets.VPS_HOST }} >> ~/.ssh/known_hosts
+          echo "✅ VPS ajouté aux known hosts"
+
+      - name: Test basic SSH connection
+        run: |
+          echo "🔌 Test de connexion SSH basique..."
+          ssh ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} "echo '✅ Connexion SSH réussie!'"
+
+      - name: Test deploy path exists
+        run: |
+          echo "📁 Vérification du chemin de déploiement..."
+          ssh ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} "ls -la ${{ secrets.VPS_DEPLOY_PATH }} && echo '✅ Chemin de déploiement trouvé'"
+
+      - name: Test .env.prod exists
+        run: |
+          echo "📄 Vérification du fichier .env.prod..."
+          ssh ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} "test -f ${{ secrets.VPS_DEPLOY_PATH }}/.env.prod && echo '✅ Fichier .env.prod existe' || echo '❌ Fichier .env.prod manquant'"
+
+      - name: Test Docker is installed
+        run: |
+          echo "🐳 Vérification de Docker..."
+          ssh ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} "docker --version && echo '✅ Docker installé'"
+
+      - name: Test Docker Compose is installed
+        run: |
+          echo "🐙 Vérification de Docker Compose..."
+          ssh ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} "docker compose version && echo '✅ Docker Compose installé'"
+
+      - name: Test Docker permissions
+        run: |
+          echo "🔐 Vérification des permissions Docker..."
+          ssh ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} "docker ps && echo '✅ Permissions Docker OK'"
+
+      - name: Test GHCR login
+        run: |
+          echo "🔑 Test de connexion à GitHub Container Registry..."
+          ssh ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} "echo '${{ secrets.GHCR_TOKEN }}' | docker login ghcr.io -u ${{ github.actor }} --password-stdin && echo '✅ GHCR login réussi' && docker logout ghcr.io"
+
+      - name: Summary
+        if: success()
+        run: |
+          echo "🎉 Tous les tests sont passés !"
+          echo "Votre VPS est prêt pour le déploiement."

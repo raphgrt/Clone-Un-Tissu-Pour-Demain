@@ -1,0 +1,344 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Looking for ways to speed up your queries, or scale easily with your serverless or edge functions?
+// Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// Modèle Utilisateur/Membre
+model User {
+  id        Int      @id @default(autoincrement())
+  email     String   @unique
+  username  String   @unique
+  firstName String
+  lastName  String
+  password  String
+  baseRole  BaseRole @default(MEMBER)
+  isActive  Boolean  @default(true)
+  joinedAt  DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Profil étendu
+  bio         String?
+  phone       String?
+  avatar      String?  // URL de la photo de profil
+  address     String?
+
+  // Paramètres de confidentialité
+  bioVisibility     Visibility @default(PUBLIC)
+  emailVisibility   Visibility @default(FRIENDS_ONLY)
+  phoneVisibility   Visibility @default(PRIVATE)
+  avatarVisibility  Visibility @default(PUBLIC)
+  addressVisibility Visibility @default(PRIVATE)
+
+  // Relations
+  posts     Post[]
+  events    Event[]
+  comments  Comment[]
+  eventParticipations EventParticipation[]
+  userRoles UserRole[]
+  createdRoles Role[] @relation("CreatedRoles")
+  assignedRoles UserRole[] @relation("AssignedRoles")
+  
+  // Relations pour les connexions/amis
+  sentFriendRequests     FriendRequest[] @relation("SentRequests")
+  receivedFriendRequests FriendRequest[] @relation("ReceivedRequests")
+  friendships1           Friendship[]    @relation("User1Friendships")
+  friendships2           Friendship[]    @relation("User2Friendships")
+  
+  // Relations pour la boutique
+  orders                 Order[]         @relation("UserOrders")
+
+  @@map("users")
+}
+
+// Rôles de base des utilisateurs
+enum BaseRole {
+  ADMIN
+  MODERATOR
+  MEMBER
+}
+
+// Modèle Rôle personnalisé (inspiré de Discord)
+model Role {
+  id          Int      @id @default(autoincrement())
+  name        String   @unique
+  description String?
+  color       String?  // Couleur hex pour l'affichage du tag (ex: #5865F2)
+  position    Int      @default(0) // Position hiérarchique (plus élevé = plus de pouvoir)
+  permissions String   @default("0") // Bitfield des permissions (stocké comme string pour BigInt)
+  isActive    Boolean  @default(true)
+  isDefault   Boolean  @default(false) // True pour le rôle @everyone
+  hoist       Boolean  @default(false) // Afficher les membres séparément dans la liste
+  mentionable Boolean  @default(false) // Peut être mentionné (@role)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  // Relations
+  createdBy   User?     @relation("CreatedRoles", fields: [createdById], references: [id])
+  createdById Int?
+  userRoles   UserRole[]
+
+  @@map("roles")
+}
+
+// Table de liaison User-Role (un utilisateur peut avoir plusieurs rôles)
+model UserRole {
+  id          Int      @id @default(autoincrement())
+  assignedAt  DateTime @default(now())
+  assignedBy  User     @relation("AssignedRoles", fields: [assignedById], references: [id])
+  assignedById Int
+
+  // Relations
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId      Int
+  role        Role     @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  roleId      Int
+
+  @@unique([userId, roleId])
+  @@map("user_roles")
+}
+
+// Modèle Événement
+model Event {
+  id          Int      @id @default(autoincrement())
+  title       String
+  description String?
+  startDate   DateTime
+  endDate     DateTime?
+  location    String?
+  maxParticipants Int?
+  isPublic    Boolean  @default(true)
+  isMandatory Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  organizer   User   @relation(fields: [organizerId], references: [id])
+  organizerId Int
+  participants EventParticipation[]
+
+  @@map("events")
+}
+
+// Table de liaison pour les participants aux événements
+model EventParticipation {
+  id        Int      @id @default(autoincrement())
+  status    ParticipationStatus @default(PENDING)
+  joinedAt  DateTime @default(now())
+
+  // Relations
+  user      User   @relation(fields: [userId], references: [id])
+  userId    Int
+  event     Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  eventId   Int
+
+  @@unique([userId, eventId])
+  @@map("event_participations")
+}
+
+enum ParticipationStatus {
+  PENDING
+  CONFIRMED
+  CANCELLED
+}
+
+// Énumération pour les niveaux de visibilité
+enum Visibility {
+  PUBLIC       // Visible par tous
+  FRIENDS_ONLY // Visible par les amis seulement
+  PRIVATE      // Visible par l'utilisateur seulement
+}
+
+// Modèle pour les demandes d'amis
+model FriendRequest {
+  id          Int               @id @default(autoincrement())
+  status      FriendRequestStatus @default(PENDING)
+  message     String?           // Message optionnel avec la demande
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  // Relations
+  sender      User              @relation("SentRequests", fields: [senderId], references: [id], onDelete: Cascade)
+  senderId    Int
+  receiver    User              @relation("ReceivedRequests", fields: [receiverId], references: [id], onDelete: Cascade)
+  receiverId  Int
+
+  @@unique([senderId, receiverId])
+  @@map("friend_requests")
+}
+
+// Statuts des demandes d'amis
+enum FriendRequestStatus {
+  PENDING   // En attente
+  ACCEPTED  // Acceptée
+  DECLINED  // Refusée
+  BLOCKED   // Bloquée
+}
+
+// Modèle pour les amitiés acceptées
+model Friendship {
+  id          Int      @id @default(autoincrement())
+  createdAt   DateTime @default(now())
+
+  // Relations (bidirectionnelle)
+  user1       User     @relation("User1Friendships", fields: [user1Id], references: [id], onDelete: Cascade)
+  user1Id     Int
+  user2       User     @relation("User2Friendships", fields: [user2Id], references: [id], onDelete: Cascade)
+  user2Id     Int
+
+  @@unique([user1Id, user2Id])
+  @@map("friendships")
+}
+
+// Modèle Post/Article pour le forum
+model Post {
+  id        Int      @id @default(autoincrement())
+  title     String
+  content   String
+  isPublic  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  author    User      @relation(fields: [authorId], references: [id])
+  authorId  Int
+  comments  Comment[]
+
+  @@map("posts")
+}
+
+// Modèle Commentaire
+model Comment {
+  id        Int      @id @default(autoincrement())
+  content   String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  author    User @relation(fields: [authorId], references: [id])
+  authorId  Int
+  post      Post @relation(fields: [postId], references: [id])
+  postId    Int
+
+  @@map("comments")
+}
+
+// ==================== BOUTIQUE ====================
+
+// Modèle Produit (Vêtements uniques)
+model Product {
+  id          Int      @id @default(autoincrement())
+  name        String
+  description String
+  price       Decimal  @db.Decimal(10, 2)
+  image       String?  // URL de l'image principale
+  images      String[] // URLs des images additionnelles
+  category    ProductCategory
+  size        String   // Taille unique du vêtement (S, M, L, 38, 40, etc.)
+  brand       String?
+  condition   ProductCondition
+  color       String   // Couleur principale (hex ou nom)
+  material    String?  // Matière (coton, lin, cuir, etc.)
+  sold        Boolean  @default(false) // true si déjà vendu
+  soldAt      DateTime? // Date de vente
+  featured    Boolean  @default(false) // Mis en avant
+  isActive    Boolean  @default(true) // Actif/archivé
+  
+  // Spécifique aux créations de l'association
+  isCreatedByAssociation Boolean @default(false) // Créé par l'asso avec des chutes
+  isRestored            Boolean @default(false) // Restauré/réparé par l'asso
+  materialOrigin        String? // Origine des matériaux (chutes, don, etc.)
+  originalCondition     String? // État d'origine avant restauration
+  restorationNotes      String? // Notes sur la restauration/création
+  creatorName           String? // Nom du créateur/restaurateur
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  orderItems  OrderItem[]
+
+  @@map("products")
+}
+
+// Catégories de produits
+enum ProductCategory {
+  HAUT       // T-shirt, chemise, pull, veste
+  BAS        // Pantalon, jean, short, jupe
+  ROBE       // Robes
+  ACCESSOIRE // Sac, ceinture, bijoux
+  CHAUSSURE  // Chaussures
+  AUTRE      // Autres
+}
+
+// État du produit
+enum ProductCondition {
+  NEUF        // Neuf avec étiquette
+  EXCELLENT   // Excellent état
+  TRES_BON    // Très bon état
+  BON         // Bon état
+}
+
+// Modèle Commande
+model Order {
+  id              Int         @id @default(autoincrement())
+  orderNumber     String      @unique // Numéro de commande unique
+  status          OrderStatus @default(PENDING)
+  totalAmount     Decimal     @db.Decimal(10, 2)
+  shippingAddress String
+  shippingCity    String
+  shippingZip     String
+  shippingCountry String      @default("France")
+  phone           String
+  notes           String?     // Notes de l'acheteur
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+  paidAt          DateTime?   // Date de paiement
+  shippedAt       DateTime?   // Date d'expédition
+  deliveredAt     DateTime?   // Date de livraison
+
+  // Relations
+  buyer           User?       @relation("UserOrders", fields: [buyerId], references: [id])
+  buyerId         Int?
+  buyerEmail      String      // Email (pour les commandes sans compte)
+  buyerName       String      // Nom complet
+  items           OrderItem[]
+
+  @@map("orders")
+}
+
+// Statut de commande
+enum OrderStatus {
+  PENDING     // En attente de paiement
+  PAID        // Payée
+  PROCESSING  // En traitement
+  SHIPPED     // Expédiée
+  DELIVERED   // Livrée
+  CANCELLED   // Annulée
+  REFUNDED    // Remboursée
+}
+
+// Modèle Article de commande
+model OrderItem {
+  id        Int      @id @default(autoincrement())
+  quantity  Int      @default(1) // Toujours 1 pour des pièces uniques
+  price     Decimal  @db.Decimal(10, 2) // Prix au moment de la commande
+
+  // Relations
+  order     Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderId   Int
+  product   Product  @relation(fields: [productId], references: [id])
+  productId Int
+
+  @@map("order_items")
+}

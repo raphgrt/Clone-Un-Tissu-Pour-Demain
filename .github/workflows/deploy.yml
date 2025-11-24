@@ -1,0 +1,163 @@
+name: Deploy to VPS
+
+on:
+  workflow_run:
+    workflows: ["Build and Release"]
+    types:
+      - completed
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Image tag to deploy'
+        required: false
+        default: 'latest'
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    if: ${{ github.event.workflow_run.conclusion == 'success' || github.event_name == 'workflow_dispatch' }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set deployment tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
+            echo "TAG=${{ inputs.tag }}" >> $GITHUB_OUTPUT
+          else
+            # Extraire le tag depuis le workflow_run (release.yml)
+            # Le workflow_run contient le tag dans head_branch
+            TAG="${{ github.event.workflow_run.head_branch }}"
+            # Si c'est un tag (vX.X.X), le garder tel quel
+            # Sinon, utiliser 'latest'
+            if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+.*$ ]]; then
+              echo "TAG=$TAG" >> $GITHUB_OUTPUT
+            else
+              echo "TAG=latest" >> $GITHUB_OUTPUT
+            fi
+          fi
+          
+      - name: Display deployment info
+        run: |
+          echo "🚀 Deploying version: ${{ steps.tag.outputs.TAG }}"
+          echo "📦 Backend: ghcr.io/${{ github.repository }}/backend:${{ steps.tag.outputs.TAG }}"
+          echo "📦 Frontend: ghcr.io/${{ github.repository }}/frontend:${{ steps.tag.outputs.TAG }}"
+
+      - name: Setup SSH
+        uses: webfactory/ssh-agent@v0.8.0
+        with:
+          ssh-private-key: ${{ secrets.VPS_SSH_KEY }}
+
+      - name: Add VPS to known hosts
+        run: |
+          mkdir -p ~/.ssh
+          ssh-keyscan -H ${{ secrets.VPS_HOST }} >> ~/.ssh/known_hosts
+
+      - name: Update .env.prod on VPS
+        run: |
+          ssh ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} << 'ENDSSH'
+            cd ${{ secrets.VPS_DEPLOY_PATH }}
+            
+            # Convertir le repository en minuscules pour Docker
+            REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+            
+            # Mettre à jour uniquement les variables nécessaires dans .env.prod
+            sed -i "s/^IMAGE_TAG=.*/IMAGE_TAG=${{ steps.tag.outputs.TAG }}/" .env.prod || echo "IMAGE_TAG=${{ steps.tag.outputs.TAG }}" >> .env.prod
+            sed -i "s|^GITHUB_REPOSITORY=.*|GITHUB_REPOSITORY=${REPO_LOWER}|" .env.prod || echo "GITHUB_REPOSITORY=${REPO_LOWER}" >> .env.prod
+          ENDSSH
+
+      - name: Copy files to VPS
+        run: |
+          scp docker-compose.deploy.yml ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}:${{ secrets.VPS_DEPLOY_PATH }}/
+          scp -r scripts ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}:${{ secrets.VPS_DEPLOY_PATH }}/
+          scp -r nginx ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}:${{ secrets.VPS_DEPLOY_PATH }}/
+
+      - name: Deploy on VPS
+        run: |
+          ssh ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} << 'ENDSSH'
+            set -e
+            cd ${{ secrets.VPS_DEPLOY_PATH }}
+            
+            # Rendre le script exécutable
+            chmod +x scripts/deploy.sh
+            
+            # Login au GitHub Container Registry
+            echo "${{ secrets.GHCR_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+            
+            # Exécuter le script de déploiement
+            ./scripts/deploy.sh ${{ steps.tag.outputs.TAG }}
+            
+            # Logout
+            docker logout ghcr.io
+          ENDSSH
+
+      - name: Health check
+        run: |
+          echo "Waiting for services to be healthy..."
+          sleep 30
+          
+          # Check backend health
+          BACKEND_URL="http://${{ secrets.VPS_HOST }}:3001/health"
+          for i in {1..10}; do
+            if curl -f "$BACKEND_URL"; then
+              echo "✅ Backend is healthy"
+              break
+            fi
+            echo "⏳ Waiting for backend... (attempt $i/10)"
+            sleep 10
+          done
+          
+          # Check frontend health
+          FRONTEND_URL="http://${{ secrets.VPS_HOST }}:3000"
+          for i in {1..10}; do
+            if curl -f "$FRONTEND_URL"; then
+              echo "✅ Frontend is healthy"
+              break
+            fi
+            echo "⏳ Waiting for frontend... (attempt $i/10)"
+            sleep 10
+          done
+
+      - name: Rollback on failure
+        if: failure()
+        run: |
+          ssh ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} << 'ENDSSH'
+            cd ${{ secrets.VPS_DEPLOY_PATH }}
+            echo "❌ Deployment failed, rolling back..."
+            
+            # Restaurer le backup
+            if [ -f .env.prod.backup ]; then
+              mv .env.prod.backup .env.prod
+              cp .env.prod .env
+            fi
+            
+            # Redémarrer avec la version précédente
+            docker compose -f docker-compose.deploy.yml down
+            docker compose -f docker-compose.deploy.yml up -d
+          ENDSSH
+
+      - name: Clean up old images
+        if: success()
+        run: |
+          ssh ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} << 'ENDSSH'
+            # Garder seulement les images des 30 derniers jours
+            docker image prune -a -f --filter "until=720h"
+          ENDSSH
+
+      - name: Notify deployment status
+        if: always()
+        run: |
+          if [ "${{ job.status }}" == "success" ]; then
+            echo "✅ Deployment successful!"
+            echo "Tag deployed: ${{ steps.tag.outputs.TAG }}"
+            echo "Backend: http://${{ secrets.VPS_HOST }}:3001"
+            echo "Frontend: http://${{ secrets.VPS_HOST }}:3000"
+          else
+            echo "❌ Deployment failed!"
+          fi
